@@ -979,12 +979,12 @@ function MomentFullscreenViewer({
       <div className="relative z-10 flex h-full w-full max-w-[1500px] flex-col justify-center gap-3 lg:flex-row lg:items-center lg:gap-6">
         <FullscreenMomentMedia
           isVideoMoment={isVideoMoment}
-          key={moment.id}
+          key={`media-${moment.id}`}
           moment={moment}
         />
         <FullscreenNotes
           canManage={canManage}
-          key={moment.id}
+          key={`notes-${moment.id}`}
           moment={moment}
           trip={trip}
         />
