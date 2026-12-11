@@ -6,13 +6,13 @@
  * reserved for routes so it always means "part of a trip".
  */
 :root {
-  --paper: #f4f4f0;
-  --paper-strong: #e6e6df;
+  --paper: #ffffff;
+  --paper-strong: #f2f2f4;
   --surface: #ffffff;
   --ink: #15161c;
   --ink-strong: #000000;
   --ink-soft: #555863;
-  --line: #d6d6ce;
+  --line: #e2e2e6;
   --accent: #ffc629;
   --accent-soft: #fff1c4;
   --ring: #2d5bff;
@@ -54,20 +54,6 @@
 }
 
 /* Scroll areas inside the trip view never show a bar; edges fade instead. */
-/* The landscape illustration sitting along the bottom of a page. The page
-   takes the illustration's warm paper so there's no seam, and keeps room at
-   the bottom so content never sits on the hills. */
-@utility landscape-backdrop {
-  --paper: #f7eee5;
-  --paper-strong: #ece1d4;
-  background-color: #f7eee5;
-  background-image: url("/art/landscape.webp");
-  background-repeat: no-repeat;
-  background-position: bottom center;
-  background-size: max(100%, 960px) auto;
-  padding-bottom: calc(max(100vw, 960px) * 0.2125 + 1.5rem);
-}
-
 @utility no-scrollbar {
   scrollbar-width: none;
 
@@ -448,15 +434,18 @@ a:hover > .crumbs-wordmark .crumbs-wordmark-stop {
 .route-diagram[data-animate="waiting"] .route-diagram-path {
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
+  opacity: 0;
 }
 .route-diagram[data-animate="waiting"] .route-diagram-station,
+.route-diagram[data-animate="waiting"] .route-diagram-ripple,
 .route-diagram[data-animate="waiting"] .route-diagram-label {
   opacity: 0;
 }
 .route-diagram[data-animate="true"] .route-diagram-path {
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
-  animation: crumbs-draw var(--draw, 700ms) var(--ease-in-out) var(--delay, 0ms)
+  opacity: 0;
+  animation: crumbs-draw var(--draw, 420ms) var(--ease-in-out) var(--delay, 0ms)
     forwards;
 }
 .route-diagram-station {
@@ -464,28 +453,45 @@ a:hover > .crumbs-wordmark .crumbs-wordmark-stop {
   transform-origin: center;
   transition: scale 200ms var(--ease-out);
 }
+.route-diagram-station-core {
+  transition: fill 180ms ease;
+}
 .route-diagram[data-animate="true"] .route-diagram-station {
-  animation: crumbs-pop 260ms var(--ease-out) var(--delay, 0ms) both;
+  animation: crumbs-pop 280ms var(--ease-out) var(--delay, 0ms) both;
+}
+.route-diagram-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  pointer-events: none;
+}
+.route-diagram[data-animate="true"] .route-diagram-ripple {
+  animation: crumbs-ripple 540ms var(--ease-out) var(--delay, 0ms) both;
 }
 .route-diagram-hit {
   cursor: pointer;
   outline: none;
 }
-.route-diagram-hit:hover .route-diagram-station,
+@media (hover: hover) and (pointer: fine) {
+  .route-diagram-hit:hover .route-diagram-station {
+    scale: 1.18;
+  }
+}
 .route-diagram-hit:focus-visible .route-diagram-station,
 .route-diagram-hit[data-active="true"] .route-diagram-station {
-  scale: 1.3;
+  scale: 1.2;
 }
-.route-diagram-hit:focus-visible .route-diagram-station {
+.route-diagram-hit:focus-visible .route-diagram-station-core {
   stroke: var(--ring);
 }
 .route-diagram-label {
   font-family: var(--font-barlow), sans-serif;
   font-weight: 700;
   fill: var(--ink);
+  transition: opacity 180ms ease;
 }
 .route-diagram[data-animate="true"] .route-diagram-label {
-  animation: crumbs-fade 240ms ease-out var(--delay, 0ms) both;
+  animation: crumbs-label-in 260ms var(--ease-out) var(--delay, 0ms) both;
 }
 
 .crumbs-trip-row {
@@ -508,13 +514,14 @@ a:hover > .crumbs-wordmark .crumbs-wordmark-stop {
 /* Crumb code: five stations on one line. */
 .code-line {
   position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
 }
 .code-line-input {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 3;
   width: 100%;
   opacity: 0;
   font-size: 16px;
@@ -526,6 +533,7 @@ a:hover > .crumbs-wordmark .crumbs-wordmark-stop {
 }
 .code-stop {
   position: relative;
+  z-index: 1;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -562,6 +570,7 @@ a:hover > .crumbs-wordmark .crumbs-wordmark-stop {
 }
 .code-track {
   position: relative;
+  z-index: 0;
   flex: 1;
   min-width: 8px;
   height: 8px;
@@ -675,12 +684,36 @@ a:hover > .crumbs-wordmark .crumbs-wordmark-stop {
 @keyframes crumbs-pop {
   from {
     opacity: 0;
-    scale: 0.5;
+    scale: 0.86;
+  }
+}
+@keyframes crumbs-ripple {
+  0% {
+    opacity: 0.55;
+    scale: 1;
+  }
+  100% {
+    opacity: 0;
+    scale: 1.85;
+  }
+}
+@keyframes crumbs-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
 @keyframes crumbs-draw {
-  to {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  3% {
+    opacity: 1;
+  }
+  100% {
     stroke-dashoffset: 0;
+    opacity: 1;
   }
 }
 @keyframes crumbs-blink {

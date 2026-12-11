@@ -192,7 +192,7 @@ export function AccountDashboardScreen({
   const initial = (firstName ?? user.email).charAt(0).toUpperCase();
 
   return (
-    <main className="landscape-backdrop min-h-dvh px-4 pt-5 sm:px-8">
+    <main className="min-h-dvh px-4 pt-5 pb-16 sm:px-8">
       <div className="mx-auto max-w-6xl">
         <nav
           aria-label="Main navigation"

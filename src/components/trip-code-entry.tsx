@@ -198,14 +198,11 @@ export function TripCodeEntry({
           className={cn(
             "text-sm font-semibold",
             status === "error" ? "text-[var(--danger)]" : "text-[var(--ink-soft)]",
+            !message && "sr-only",
           )}
           id={messageId}
         >
-          {message ?? (
-            <span aria-hidden className="tabular">
-              {code.length} of {TRIP_CODE_LENGTH}
-            </span>
-          )}
+          {message}
         </p>
       </div>
     </div>
