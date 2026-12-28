@@ -80,6 +80,7 @@ export interface WatchedTrip {
 export interface TripRecord {
   trip: Trip;
   moments: Moment[];
+  locked?: boolean;
 }
 
 export interface CreateTripInput {

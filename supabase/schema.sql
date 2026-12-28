@@ -310,10 +310,6 @@ using (auth.uid() = owner_id)
 with check (auth.uid() = owner_id);
 
 drop policy if exists "Shared trips can be viewed" on public.trips;
-create policy "Shared trips can be viewed"
-on public.trips
-for select
-using (privacy_mode = 'private_link');
 
 drop policy if exists "Owners can manage trip members" on public.trip_members;
 create policy "Owners can manage trip members"
@@ -365,28 +361,29 @@ with check (
 );
 
 drop policy if exists "Visible shared moments can be viewed" on public.moments;
-create policy "Visible shared moments can be viewed"
-on public.moments
-for select
-using (
-  visibility = 'visible'
-  and exists (
-    select 1
-    from public.trips
-    where trips.id = moments.trip_id
-      and trips.privacy_mode = 'private_link'
-  )
-);
 
-insert into storage.buckets (id, name, public)
-values ('trip-moments', 'trip-moments', true)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'trip-moments',
+  'trip-moments',
+  true,
+  52428800,
+  array[
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'image/avif',
+    'image/heic',
+    'image/heif',
+    'video/mp4',
+    'video/quicktime',
+    'video/webm'
+  ]
+)
 on conflict (id) do nothing;
 
 drop policy if exists "Trip moments are publicly viewable" on storage.objects;
-create policy "Trip moments are publicly viewable"
-on storage.objects
-for select
-using (bucket_id = 'trip-moments');
 
 drop policy if exists "Owners can upload trip moments" on storage.objects;
 create policy "Owners can upload trip moments"

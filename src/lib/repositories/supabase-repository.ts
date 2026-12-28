@@ -4,6 +4,7 @@ import { getAnonymousCommenterToken } from "@/lib/commenter-token";
 import { hashPasscode } from "@/lib/crypto";
 import { normalizeDisplayName, validateDisplayName } from "@/lib/display-name";
 import { publicEnv } from "@/lib/env";
+import { stripPhotoMetadata } from "@/lib/exif";
 import type { TripRepository } from "@/lib/repositories/types";
 import { generateShareCode } from "@/lib/share-code";
 import { sortMomentsChronologically } from "@/lib/time";
@@ -592,8 +593,20 @@ export function createSupabaseRepository(): TripRepository {
       return listOwnedTripsForUser(user.id);
     },
     async listWatchedTripsForCurrentUser() {
-      const user = await requireUser();
-      return listWatchedTripsForUser(user.id);
+      await requireUser();
+      const response = await fetch("/api/trips/watched", {
+        cache: "no-store",
+        headers: await getOptionalAuthHeaders(),
+      });
+
+      if (!response.ok) {
+        return [];
+      }
+
+      const payload = (await response.json()) as {
+        watchedTrips?: WatchedTrip[];
+      };
+      return payload.watchedTrips ?? [];
     },
     async watchTrip(tripId: string) {
       const user = await requireUser();
@@ -680,55 +693,106 @@ export function createSupabaseRepository(): TripRepository {
       return mapTripRecord(data as TripWithMomentsRow);
     },
     async getTripByShareSlug(shareSlug: string) {
-      const supabase = getSupabaseBrowserClient();
-      const { data, error } = await withQueryTimeout((signal) =>
-        supabase
-          .from("trips")
-          .select(tripRecordSelect)
-          .eq("share_slug", shareSlug)
-          .abortSignal(signal)
-          .single(),
+      const response = await fetch(
+        `/api/trips/shared/${encodeURIComponent(shareSlug)}`,
+        {
+          cache: "no-store",
+          credentials: "same-origin",
+          headers: await getOptionalAuthHeaders(),
+        },
       );
 
-      if (error || !data) {
+      if (response.status === 404) {
         return null;
       }
 
-      return mapTripRecord(data as TripWithMomentsRow);
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(payload?.error ?? "Crumbs could not load this trip.");
+      }
+
+      const payload = (await response.json()) as {
+        locked?: boolean;
+        record?: TripRecord;
+      };
+
+      if (!payload.record) {
+        return null;
+      }
+
+      return {
+        ...payload.record,
+        locked: Boolean(payload.locked || payload.record.locked),
+      };
     },
     async getTripByShareCode(shareCode: string) {
-      const supabase = getSupabaseBrowserClient();
-      const { data, error } = await withQueryTimeout((signal) =>
-        supabase
-          .from("trips")
-          .select(tripRecordSelect)
-          .eq("share_code", shareCode.toUpperCase())
-          .abortSignal(signal)
-          .single(),
-      );
-
-      if (error || !data) {
+      const shareSlug = await this.getShareSlugByCode(shareCode);
+      if (!shareSlug) {
         return null;
       }
 
-      return mapTripRecord(data as TripWithMomentsRow);
+      return this.getTripByShareSlug(shareSlug);
     },
     async getShareSlugByCode(shareCode: string) {
-      const supabase = getSupabaseBrowserClient();
-      const { data, error } = await withQueryTimeout((signal) =>
-        supabase
-          .from("trips")
-          .select("share_slug")
-          .eq("share_code", shareCode.toUpperCase())
-          .abortSignal(signal)
-          .maybeSingle(),
-      );
+      const response = await fetch("/api/trips/resolve-code", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: shareCode }),
+      });
 
-      if (error || !data) {
+      if (response.status === 404 || response.status === 400) {
         return null;
       }
 
-      return data.share_slug;
+      if (response.status === 429) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(
+          payload?.error ?? "Too many attempts. Please wait a bit and try again.",
+        );
+      }
+
+      if (!response.ok) {
+        throw new Error("Could not look up this code right now.");
+      }
+
+      const payload = (await response.json()) as { shareSlug?: string };
+      return payload.shareSlug ?? null;
+    },
+    async unlockSharedTrip(shareSlug: string, passcode: string) {
+      const response = await fetch(
+        `/api/trips/shared/${encodeURIComponent(shareSlug)}/unlock`,
+        {
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ passcode }),
+        },
+      );
+
+      if (response.status === 401) {
+        return false;
+      }
+
+      if (response.status === 429) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(
+          payload?.error ?? "Too many passcode attempts. Please wait a few minutes.",
+        );
+      }
+
+      if (!response.ok) {
+        throw new Error("Could not verify this passcode right now.");
+      }
+
+      return true;
     },
     async listMomentComments(momentId: string) {
       const headers = await getOptionalAuthHeaders();
@@ -779,27 +843,33 @@ export function createSupabaseRepository(): TripRepository {
       let imageStoragePath: string | null = null;
 
       if (input.type === "photo" && input.file && publicEnv.mediaStorage === "r2") {
+        const sanitizedFile = await stripPhotoMetadata(input.file);
         const response = await fetch("/api/media/uploads", {
           method: "POST",
           headers: { ...await getOptionalAuthHeaders(), "Content-Type": "application/json" },
-          body: JSON.stringify({ tripId: input.tripId, contentType: input.file.type, size: input.file.size }),
+          body: JSON.stringify({
+            tripId: input.tripId,
+            contentType: sanitizedFile.type,
+            size: sanitizedFile.size,
+          }),
         });
         const upload = await response.json();
         if (!response.ok) throw new Error(upload.error ?? "Could not prepare your upload.");
         const result = await fetch(upload.uploadUrl, {
-          method: "PUT", headers: upload.headers, body: input.file,
+          method: "PUT", headers: upload.headers, body: sanitizedFile,
         });
         if (!result.ok) throw new Error("Could not upload your photo or video. Please try again.");
         imageUrl = upload.imageUrl;
         imageStoragePath = upload.imageStoragePath;
       } else if (input.type === "photo" && input.file) {
-        const extension = input.file.name.split(".").pop()?.toLowerCase() ?? "jpg";
+        const sanitizedFile = await stripPhotoMetadata(input.file);
+        const extension = sanitizedFile.name.split(".").pop()?.toLowerCase()?.replace(/[^a-z0-9]/g, "") || "jpg";
         const storagePath = `${user.id}/${input.tripId}/${momentId}.${extension}`;
         const { error: uploadError } = await supabase.storage
           .from(publicEnv.storageBucket)
-          .upload(storagePath, input.file, {
+          .upload(storagePath, sanitizedFile, {
             upsert: false,
-            contentType: input.file.type || "image/jpeg",
+            contentType: sanitizedFile.type || "image/jpeg",
           });
 
         if (uploadError) {
@@ -886,24 +956,19 @@ export function createSupabaseRepository(): TripRepository {
       await touchTripUpdatedAt(data.trip_id);
     },
     async deleteMoment(momentId) {
-      const supabase = getSupabaseBrowserClient();
-      const { data: moment, error: readError } = await supabase
-        .from("moments")
-        .select("trip_id")
-        .eq("id", momentId)
-        .single();
+      await requireUser();
+      const response = await fetch(`/api/moments/${encodeURIComponent(momentId)}`, {
+        method: "DELETE",
+        cache: "no-store",
+        headers: await getOptionalAuthHeaders(),
+      });
 
-      if (readError || !moment) {
-        throw new Error(readError ? formatSupabaseError(readError) : "Moment not found.");
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(payload?.error ?? "Could not delete this moment.");
       }
-
-      const { error } = await supabase.from("moments").delete().eq("id", momentId);
-
-      if (error) {
-        throw new Error(formatSupabaseError(error));
-      }
-
-      await touchTripUpdatedAt(moment.trip_id);
     },
     async updateTripSettings(tripId: string, input: UpdateTripSettingsInput) {
       const supabase = getSupabaseBrowserClient();

@@ -323,17 +323,9 @@ function MomentCommentThread({
                 <Badge
                   variant={comment.authorKind === "traveler" ? "accent" : "default"}
                 >
-                  {comment.authorEmail ? (
-                    <span
-                      aria-label={`@${comment.authorLabel}. Email: ${comment.authorEmail}`}
-                      tabIndex={0}
-                      title={comment.authorEmail}
-                    >
-                      @{comment.authorLabel}
-                    </span>
-                  ) : (
-                    comment.authorLabel
-                  )}
+                  {comment.authorKind === "viewer" && comment.commenterNumber === null
+                    ? `@${comment.authorLabel}`
+                    : comment.authorLabel}
                 </Badge>
                 <span className="text-sm font-medium text-[var(--ink-soft)]">
                   {formatLastUpdated(comment.createdAt)}

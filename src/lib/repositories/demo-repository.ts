@@ -393,6 +393,14 @@ export function createDemoRepository(): TripRepository {
       );
       return trip?.shareSlug ?? null;
     },
+    async unlockSharedTrip(shareSlug: string, passcode: string) {
+      const database = loadDatabase();
+      const trip = database.trips.find((entry) => entry.shareSlug === shareSlug);
+      if (!trip) return false;
+      if (!trip.viewerPasscodeHash) return true;
+      const hashed = await hashPasscode(trip.shareSlug, passcode);
+      return hashed === trip.viewerPasscodeHash;
+    },
     async listMomentComments(momentId: string) {
       return sortCommentsChronologically(
         loadDatabase().comments.filter((comment) => comment.momentId === momentId),

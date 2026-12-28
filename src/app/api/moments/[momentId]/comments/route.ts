@@ -1,6 +1,14 @@
+import "server-only";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 
+import { checkRateLimit, getClientIp } from "@/lib/server/rate-limit";
+import {
+  getAuthenticatedUserId,
+  isMomentPublishedForViewer,
+  isTripUnlockedForViewer,
+  uuidPattern,
+} from "@/lib/server/viewer-access";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import type { Database } from "@/types/database";
 import type { MomentComment, MomentCommentAuthorKind } from "@/types/crumbs";
@@ -10,7 +18,7 @@ export const runtime = "nodejs";
 type TripRow = Database["public"]["Tables"]["trips"]["Row"];
 type MomentRow = Pick<
   Database["public"]["Tables"]["moments"]["Row"],
-  "id" | "trip_id" | "visibility"
+  "id" | "trip_id" | "visibility" | "posted_at"
 >;
 type CommenterRow = Pick<
   Database["public"]["Tables"]["trip_commenters"]["Row"],
@@ -18,7 +26,7 @@ type CommenterRow = Pick<
 >;
 type CommentAuthorRow = Pick<
   Database["public"]["Tables"]["users"]["Row"],
-  "email" | "display_name"
+  "display_name"
 >;
 type CommentRow = Database["public"]["Tables"]["moment_comments"]["Row"] & {
   trip_commenters?: CommenterRow | CommenterRow[] | null;
@@ -27,8 +35,17 @@ type CommentRow = Database["public"]["Tables"]["moment_comments"]["Row"] & {
 
 const maxCommentLength = 1000;
 
-function createError(message: string, status = 400) {
-  return NextResponse.json({ error: message }, { status });
+function createError(message: string, status = 400, extraHeaders?: HeadersInit) {
+  return NextResponse.json(
+    { error: message },
+    {
+      status,
+      headers: {
+        "Cache-Control": "private, no-store",
+        ...extraHeaders,
+      },
+    },
+  );
 }
 
 function hashCommenterToken(token: string) {
@@ -70,7 +87,7 @@ function mapComment(row: CommentRow, trip: TripRow): MomentComment {
       body: row.body,
       authorKind: "viewer",
       authorLabel: signedInAuthor.display_name?.trim() || "Crumbs friend",
-      authorEmail: signedInAuthor.email,
+      authorEmail: null,
       commenterNumber: null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -92,10 +109,14 @@ function mapComment(row: CommentRow, trip: TripRow): MomentComment {
 }
 
 async function getMomentAndTrip(momentId: string) {
+  if (!uuidPattern.test(momentId)) {
+    return null;
+  }
+
   const supabase = getSupabaseServerClient();
   const { data: moment, error: momentError } = await supabase
     .from("moments")
-    .select("id, trip_id, visibility")
+    .select("id, trip_id, visibility, posted_at")
     .eq("id", momentId)
     .maybeSingle();
 
@@ -127,29 +148,11 @@ async function getMomentAndTrip(momentId: string) {
   };
 }
 
-async function getAuthenticatedUserId(request: Request) {
-  const authorization = request.headers.get("authorization");
-  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-
-  if (!token) {
-    return null;
-  }
-
-  const supabase = getSupabaseServerClient();
-  const { data, error } = await supabase.auth.getUser(token);
-
-  if (error || !data.user) {
-    return null;
-  }
-
-  return data.user.id;
-}
-
 async function getPublicUser(userId: string) {
   const supabase = getSupabaseServerClient();
   const { data, error } = await supabase
     .from("users")
-    .select("email, display_name")
+    .select("display_name")
     .eq("id", userId)
     .maybeSingle();
 
@@ -160,17 +163,20 @@ async function getPublicUser(userId: string) {
   return data as CommentAuthorRow | null;
 }
 
-async function canAccessMoment(
+function canAccessMoment(
   request: Request,
   moment: MomentRow,
   trip: TripRow,
+  authenticatedUserId: string | null,
 ) {
-  if (trip.privacy_mode === "private_link" && moment.visibility === "visible") {
+  if (authenticatedUserId && authenticatedUserId === trip.owner_id) {
     return true;
   }
 
-  const userId = await getAuthenticatedUserId(request);
-  return userId === trip.owner_id;
+  return (
+    isTripUnlockedForViewer(request, trip, authenticatedUserId) &&
+    isMomentPublishedForViewer(moment, trip)
+  );
 }
 
 async function claimCommenter(tripId: string, token: string) {
@@ -248,7 +254,10 @@ export async function GET(
 ) {
   try {
     const { momentId } = await params;
-    const context = await getMomentAndTrip(momentId);
+    const [context, authenticatedUserId] = await Promise.all([
+      getMomentAndTrip(momentId),
+      getAuthenticatedUserId(request),
+    ]);
 
     if (!context) {
       return createError("Moment not found.", 404);
@@ -256,14 +265,14 @@ export async function GET(
 
     const { moment, trip } = context;
 
-    if (!(await canAccessMoment(request, moment, trip))) {
+    if (!canAccessMoment(request, moment, trip, authenticatedUserId)) {
       return createError("Comments are not available for this moment.", 403);
     }
 
     const supabase = getSupabaseServerClient();
     const { data, error } = await supabase
       .from("moment_comments")
-      .select("*, trip_commenters (id, display_number), users (email, display_name)")
+      .select("*, trip_commenters (id, display_number), users (display_name)")
       .eq("moment_id", moment.id)
       .order("created_at", { ascending: true });
 
@@ -271,14 +280,20 @@ export async function GET(
       throw new Error(error.message);
     }
 
-    return NextResponse.json({
-      comments: ((data ?? []) as CommentRow[]).map((row) => mapComment(row, trip)),
-    });
-  } catch (error) {
-    return createError(
-      error instanceof Error ? error.message : "Could not load comments.",
-      500,
+    return NextResponse.json(
+      {
+        comments: ((data ?? []) as CommentRow[]).map((row) =>
+          mapComment(row, trip),
+        ),
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
     );
+  } catch (error) {
+    console.error(
+      "Could not load comments",
+      error instanceof Error ? error.name : "Error",
+    );
+    return createError("Could not load comments.", 500);
   }
 }
 
@@ -288,6 +303,19 @@ export async function POST(
 ) {
   try {
     const { momentId } = await params;
+    const rate = checkRateLimit(`comments:${getClientIp(request)}`, {
+      limit: 20,
+      windowMs: 10 * 60 * 1000,
+    });
+
+    if (!rate.allowed) {
+      return createError(
+        "Too many comments in a short time. Please wait a bit.",
+        429,
+        { "Retry-After": String(rate.retryAfterSeconds) },
+      );
+    }
+
     const payload = (await request.json().catch(() => null)) as {
       authorKind?: MomentCommentAuthorKind;
       body?: unknown;
@@ -303,18 +331,27 @@ export async function POST(
       return createError(`Comments can be up to ${maxCommentLength} characters.`);
     }
 
-    const context = await getMomentAndTrip(momentId);
+    const [context, authenticatedUserId] = await Promise.all([
+      getMomentAndTrip(momentId),
+      getAuthenticatedUserId(request),
+    ]);
 
     if (!context) {
       return createError("Moment not found.", 404);
     }
 
     const { moment, trip } = context;
+
+    // Enforce unified authorization across all branches (prevents signed-in non-owners
+    // from commenting on invite_only trips, hidden moments, locked trips, or delayed moments).
+    if (!canAccessMoment(request, moment, trip, authenticatedUserId)) {
+      return createError("Comments are not available for this moment.", 403);
+    }
+
     const requestedAuthorKind = payload?.authorKind ?? "viewer";
     const supabase = getSupabaseServerClient();
     let authorId: string | null = null;
     let commenterId: string | null = null;
-    const authenticatedUserId = await getAuthenticatedUserId(request);
 
     if (requestedAuthorKind === "traveler") {
       if (authenticatedUserId !== trip.owner_id) {
@@ -336,10 +373,6 @@ export async function POST(
 
       authorId = authenticatedUserId;
     } else {
-      if (trip.privacy_mode !== "private_link" || moment.visibility !== "visible") {
-        return createError("Comments are not available for this moment.", 403);
-      }
-
       if (typeof payload?.commenterToken !== "string" || payload.commenterToken.length < 12) {
         return createError("Could not identify this anonymous commenter.");
       }
@@ -357,20 +390,24 @@ export async function POST(
         author_id: authorId,
         body,
       })
-      .select("*, trip_commenters (id, display_number), users (email, display_name)")
+      .select("*, trip_commenters (id, display_number), users (display_name)")
       .single();
 
     if (error || !data) {
       throw new Error(error?.message ?? "Could not save this comment.");
     }
 
-    return NextResponse.json({
-      comment: mapComment(data as CommentRow, trip),
-    });
-  } catch (error) {
-    return createError(
-      error instanceof Error ? error.message : "Could not save this comment.",
-      500,
+    return NextResponse.json(
+      {
+        comment: mapComment(data as CommentRow, trip),
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
     );
+  } catch (error) {
+    console.error(
+      "Could not save comment",
+      error instanceof Error ? error.name : "Error",
+    );
+    return createError("Could not save this comment.", 500);
   }
 }

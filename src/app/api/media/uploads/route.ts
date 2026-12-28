@@ -3,12 +3,16 @@ import { randomUUID } from "node:crypto";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createR2Client, getR2Config, getR2PublicUrl, parseMediaUpload } from "@/lib/r2-config.mjs";
+import { checkRateLimit, getClientIp } from "@/lib/server/rate-limit";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 
-function json(body: unknown, status = 200) {
-  return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+function json(body: unknown, status = 200, extraHeaders?: HeadersInit) {
+  return Response.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store", ...extraHeaders },
+  });
 }
 
 export async function POST(request: Request) {
@@ -29,6 +33,18 @@ export async function POST(request: Request) {
     const supabase = getSupabaseServerClient();
     const { data: auth, error: authError } = await supabase.auth.getUser(token);
     if (authError || !auth.user) return json({ error: "Please sign in to upload." }, 401);
+
+    const rate = checkRateLimit(`uploads:${auth.user.id}:${getClientIp(request)}`, {
+      limit: 60,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!rate.allowed) {
+      return json(
+        { error: "Too many uploads in a short time. Please wait a few minutes." },
+        429,
+        { "Retry-After": String(rate.retryAfterSeconds) },
+      );
+    }
     const { data: trip, error: tripError } = await supabase.from("trips")
       .select("id, end_date").eq("id", upload.tripId).eq("owner_id", auth.user.id).maybeSingle();
     if (tripError) throw tripError;

@@ -27,18 +27,26 @@ export function ViewerTripScreen({ shareSlug }: ViewerTripScreenProps) {
   });
   const [passcode, setPasscode] = useState("");
   const [verifiedOverride, setVerifiedOverride] = useState(false);
-  const [passcodeError, setPasscodeError] = useState(false);
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
   const { user, loading: authLoading } = useCrumbsAuth();
-  const storedVerification =
-    typeof window !== "undefined" && record?.trip.viewerPasscodeHash
+  const demoStoredVerification =
+    isDemoMode &&
+    typeof window !== "undefined" &&
+    record?.trip.viewerPasscodeHash
       ? window.sessionStorage.getItem(
           `crumbs-passcode:${record.trip.shareSlug}`,
         ) === record.trip.viewerPasscodeHash
       : false;
-  const verified = Boolean(
+  const requiresPasscode = Boolean(
     record &&
-      (!record.trip.viewerPasscodeHash || storedVerification || verifiedOverride),
+      (record.locked ||
+        (isDemoMode &&
+          record.trip.viewerPasscodeHash &&
+          !demoStoredVerification &&
+          !verifiedOverride)),
   );
+  const verified = Boolean(record && !requiresPasscode);
   const watchedTripId = record?.trip.id;
   const watchedTripOwnerId = record?.trip.ownerId;
   const currentUserId = user?.id;
@@ -87,7 +95,7 @@ export function ViewerTripScreen({ shareSlug }: ViewerTripScreenProps) {
     );
   }
 
-  if (!verified && record.trip.viewerPasscodeHash) {
+  if (requiresPasscode) {
     const trip = record.trip;
 
     return (
@@ -101,28 +109,54 @@ export function ViewerTripScreen({ shareSlug }: ViewerTripScreenProps) {
           className="mt-8 space-y-4"
           onSubmit={async (event) => {
             event.preventDefault();
-            const hashed = await hashPasscode(trip.shareSlug, passcode);
+            setUnlocking(true);
+            setPasscodeError(null);
 
-            if (hashed === trip.viewerPasscodeHash) {
-              const key = `crumbs-passcode:${trip.shareSlug}`;
-              window.sessionStorage.setItem(key, hashed ?? "");
-              setVerifiedOverride(true);
-              return;
+            try {
+              const unlocked = await getTripRepository().unlockSharedTrip(
+                trip.shareSlug,
+                passcode,
+              );
+
+              if (!unlocked) {
+                setPasscodeError(
+                  "That passcode doesn't match. Check it with the traveler.",
+                );
+                return;
+              }
+
+              if (isDemoMode && trip.viewerPasscodeHash) {
+                const hashed = await hashPasscode(trip.shareSlug, passcode);
+                window.sessionStorage.setItem(
+                  `crumbs-passcode:${trip.shareSlug}`,
+                  hashed ?? "",
+                );
+                setVerifiedOverride(true);
+                return;
+              }
+
+              await refresh();
+            } catch (unlockError) {
+              setPasscodeError(
+                unlockError instanceof Error
+                  ? unlockError.message
+                  : "Could not verify that passcode right now.",
+              );
+            } finally {
+              setUnlocking(false);
             }
-
-            setPasscodeError(true);
           }}
         >
           <div className="space-y-2">
             <Label htmlFor="viewer-passcode">Passcode from the traveler</Label>
             <Input
               aria-describedby={passcodeError ? "viewer-passcode-error" : undefined}
-              aria-invalid={passcodeError}
+              aria-invalid={Boolean(passcodeError)}
               autoComplete="off"
               id="viewer-passcode"
               onChange={(event) => {
                 setPasscode(event.target.value);
-                setPasscodeError(false);
+                setPasscodeError(null);
               }}
               type="password"
               value={passcode}
@@ -133,12 +167,12 @@ export function ViewerTripScreen({ shareSlug }: ViewerTripScreenProps) {
                 id="viewer-passcode-error"
                 role="alert"
               >
-                That passcode doesn&apos;t match. Check it with the traveler.
+                {passcodeError}
               </p>
             ) : null}
           </div>
-          <Button className="w-full" size="lg" type="submit">
-            Open trip
+          <Button className="w-full" disabled={unlocking} size="lg" type="submit">
+            {unlocking ? "Checking…" : "Open trip"}
           </Button>
         </form>
       </CenteredPage>

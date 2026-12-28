@@ -1,3 +1,5 @@
+import { hasSupabase } from "@/lib/env";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { LocationDraft } from "@/types/crumbs";
 
 export function requestCurrentCoordinates() {
@@ -46,8 +48,23 @@ export async function reverseGeocodeCoordinates(
     latitude: latitude.toString(),
     longitude: longitude.toString(),
   });
+  const headers: Record<string, string> = {};
+
+  if (hasSupabase) {
+    try {
+      const { data } = await getSupabaseBrowserClient().auth.getSession();
+      const token = data.session?.access_token;
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } catch {
+      // Fall through without auth header; server will reject if required.
+    }
+  }
+
   const response = await fetch(`/api/reverse-geocode?${search.toString()}`, {
     cache: "no-store",
+    headers,
   });
 
   if (!response.ok) {

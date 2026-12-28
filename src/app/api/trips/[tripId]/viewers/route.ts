@@ -1,16 +1,26 @@
+import "server-only";
 import { NextResponse } from "next/server";
 
+import { checkRateLimit, getClientIp } from "@/lib/server/rate-limit";
+import {
+  getAuthenticatedUserId,
+  isTripUnlockedForViewer,
+  uuidPattern,
+} from "@/lib/server/viewer-access";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 
-const uuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function createError(message: string, status = 400) {
+function createError(message: string, status = 400, extraHeaders?: HeadersInit) {
   return NextResponse.json(
     { error: message },
-    { status, headers: { "Cache-Control": "no-store" } },
+    {
+      status,
+      headers: {
+        "Cache-Control": "no-store",
+        ...extraHeaders,
+      },
+    },
   );
 }
 
@@ -21,23 +31,11 @@ function createCountResponse(uniqueViewerCount: number) {
   );
 }
 
-async function getAuthenticatedUserId(request: Request) {
-  const authorization = request.headers.get("authorization");
-  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-
-  if (!token) {
-    return null;
-  }
-
-  const { data, error } = await getSupabaseServerClient().auth.getUser(token);
-  return error || !data.user ? null : data.user.id;
-}
-
 async function getTripAndUser(request: Request, tripId: string) {
   const [tripResult, userId] = await Promise.all([
     getSupabaseServerClient()
       .from("trips")
-      .select("id, owner_id, privacy_mode")
+      .select("id, owner_id, privacy_mode, viewer_passcode_hash")
       .eq("id", tripId)
       .maybeSingle(),
     getAuthenticatedUserId(request),
@@ -80,10 +78,7 @@ async function resolveAccessibleTrip(request: Request, tripId: string) {
 
   const { trip, userId } = await getTripAndUser(request, tripId);
 
-  if (
-    !trip ||
-    (trip.privacy_mode !== "private_link" && trip.owner_id !== userId)
-  ) {
+  if (!trip || !isTripUnlockedForViewer(request, trip, userId)) {
     return null;
   }
 
@@ -104,10 +99,11 @@ export async function GET(
 
     return createCountResponse(await countTripViewers(tripId));
   } catch (error) {
-    return createError(
-      error instanceof Error ? error.message : "Could not load this viewer count.",
-      500,
+    console.error(
+      "Could not load viewer count",
+      error instanceof Error ? error.name : "Error",
     );
+    return createError("Could not load this viewer count.", 500);
   }
 }
 
@@ -117,6 +113,17 @@ export async function POST(
 ) {
   try {
     const { tripId } = await params;
+    const rate = checkRateLimit(`viewers:${getClientIp(request)}:${tripId}`, {
+      limit: 30,
+      windowMs: 10 * 60 * 1000,
+    });
+
+    if (!rate.allowed) {
+      return createError("Too many requests.", 429, {
+        "Retry-After": String(rate.retryAfterSeconds),
+      });
+    }
+
     const access = await resolveAccessibleTrip(request, tripId);
 
     if (!access) {
@@ -153,9 +160,10 @@ export async function POST(
 
     return createCountResponse(await countTripViewers(tripId));
   } catch (error) {
-    return createError(
-      error instanceof Error ? error.message : "Could not record this trip view.",
-      500,
+    console.error(
+      "Could not record trip view",
+      error instanceof Error ? error.name : "Error",
     );
+    return createError("Could not record this trip view.", 500);
   }
 }
